@@ -34,6 +34,7 @@ export const siteConfig = {
   photoWallImage: "/bg-4.webp",
   social: {
     github: "https://github.com/Haibarazzc",
+    bilibili: "https://space.bilibili.com/3494376338623054",
     gitee: "",
     google: "",
     email: "12610140@mail.sustech.edu.cn",
