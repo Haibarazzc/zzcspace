@@ -74,7 +74,8 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
                 let seen = false;
                 try { seen = sessionStorage.getItem('hasSeenSplash') === 'true'; } catch (e) {}
                 const root = document.documentElement;
-                if (seen || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+              const studyFlowPage = location.pathname === '/posts/studyflow' || location.pathname === '/posts/studyflow/';
+              if (studyFlowPage || seen || matchMedia('(prefers-reduced-motion: reduce)').matches) {
                   root.classList.add('splash-seen');
                 } else {
                   root.classList.add('splash-pending');
@@ -106,7 +107,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
 
           <MusicProvider>
             <div id="app-mount-root" className="flex-1 flex flex-col transition-opacity duration-1000">
-              <div className="fixed inset-0 z-[-1] pointer-events-none overflow-hidden">
+              <div data-blog-chrome className="fixed inset-0 z-[-1] pointer-events-none overflow-hidden">
                 {!siteConfig.useGradient && <BackgroundSlider />}
                 <div className="absolute inset-0 z-[-9] bg-white/30 dark:bg-slate-900/40 backdrop-blur-md transition-colors duration-1000"></div>
 
@@ -133,19 +134,19 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
                 {children}
               </div>
 
-              <Footer />
+              <div data-blog-chrome><Footer /></div>
 
-              <div className="hidden md:block">
+              <div data-blog-chrome className="hidden md:block">
                 <FloatingPlayer />
               </div>
 
 
-              <div className="md:hidden block">
+              <div data-blog-chrome className="md:hidden block">
                 <MobileBackButton />
               </div>
 
               {/* 隐藏手机端点击粒子 */}
-              <div className="hidden md:block">
+              <div data-blog-chrome className="hidden md:block">
                 <ClickEffect />
               </div>
 

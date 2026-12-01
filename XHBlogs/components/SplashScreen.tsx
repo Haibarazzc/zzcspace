@@ -17,6 +17,8 @@ export default function SplashScreen() {
   }, []);
 
   useEffect(() => {
+    if (document.getElementById('studyflow-page')) return;
+
     let seen = false;
     try { seen = sessionStorage.getItem('hasSeenSplash') === 'true'; } catch {}
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');

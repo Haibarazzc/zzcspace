@@ -25,7 +25,7 @@ export async function generateStaticParams() {
   const filenames = fs.readdirSync(postsDirectory);
 
   return filenames
-    .filter((name) => name.endsWith('.md'))
+    .filter((name) => name.endsWith('.md') && name !== 'studyflow.md')
     .map((name) => ({
       slug: name.replace(/\.md$/, ''),
     }));

@@ -2,7 +2,7 @@
 title: "StudyFlow：一个会跟着你调整节奏的 AI 学习技能"
 date: "2026-12-01 19:33:00"
 description: "我做了一个开源 Agent Skill，帮你理解难懂的概念、按目标制定学习路线，也能和你一起精读书籍和论文。"
-cover: "/images/studyflow-cover.webp"
+cover: "/images/studyflow-hero.webp"
 tags: ["ai-agent", "开源", "学习"]
 ---
 
