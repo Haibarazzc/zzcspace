@@ -60,6 +60,22 @@ body { background: #070908; }
 :root:not(.dark) { --zzc-blob-a: rgba(137,194,255,.42); --zzc-blob-b: rgba(255,255,255,.55); }
 @import "tailwindcss";
 
+/* StudyFlow uses its own header and footer inside the blog layout. */
+body:has(#studyflow-page) {
+  width: auto;
+  overflow-x: clip;
+}
+
+body:has(#studyflow-page) [data-blog-chrome] {
+  display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:has(#studyflow-page) {
+    scroll-behavior: smooth;
+  }
+}
+
 /* 1. 声明暗黑模式变体 */
 @custom-variant dark (&:where(.dark, .dark *));
 
