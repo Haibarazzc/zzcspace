@@ -60,18 +60,18 @@ body { background: #070908; }
 :root:not(.dark) { --zzc-blob-a: rgba(137,194,255,.42); --zzc-blob-b: rgba(255,255,255,.55); }
 @import "tailwindcss";
 
-/* StudyFlow uses its own header and footer inside the blog layout. */
-body:has(#studyflow-page) {
+/* Standalone pages use their own header and footer inside the blog layout. */
+body:has([data-standalone-page]) {
   width: auto;
   overflow-x: clip;
 }
 
-body:has(#studyflow-page) [data-blog-chrome] {
+body:has([data-standalone-page]) [data-blog-chrome] {
   display: none;
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  html:has(#studyflow-page) {
+  html:has([data-standalone-page]) {
     scroll-behavior: smooth;
   }
 }

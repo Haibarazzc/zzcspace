@@ -74,8 +74,9 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
                 let seen = false;
                 try { seen = sessionStorage.getItem('hasSeenSplash') === 'true'; } catch (e) {}
                 const root = document.documentElement;
-              const studyFlowPage = location.pathname === '/posts/studyflow' || location.pathname === '/posts/studyflow/';
-              if (studyFlowPage || seen || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+              const pathname = location.pathname.endsWith('/') ? location.pathname.slice(0, -1) : location.pathname;
+              const standalonePage = ['/posts/studyflow', '/career'].includes(pathname);
+              if (standalonePage || seen || matchMedia('(prefers-reduced-motion: reduce)').matches) {
                   root.classList.add('splash-seen');
                 } else {
                   root.classList.add('splash-pending');

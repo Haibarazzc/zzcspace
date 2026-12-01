@@ -17,7 +17,7 @@ export default function SplashScreen() {
   }, []);
 
   useEffect(() => {
-    if (document.getElementById('studyflow-page')) return;
+    if (document.querySelector('[data-standalone-page]')) return;
 
     let seen = false;
     try { seen = sessionStorage.getItem('hasSeenSplash') === 'true'; } catch {}

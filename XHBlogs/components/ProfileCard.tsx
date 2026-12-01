@@ -73,6 +73,9 @@ export default function ProfileCard({ postCount, chatterCount, photoCount }: { p
           <Link href="/about?tab=activity" className="rounded-md px-3 py-2 text-sm font-bold text-indigo-700 dark:text-indigo-300 hover:underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500">
             研究动态
           </Link>
+          <Link href="/career" className="rounded-md px-3 py-2 text-sm font-bold text-indigo-700 dark:text-indigo-300 hover:underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500">
+            职业生涯规划
+          </Link>
         </div>
       </div>
     </div>

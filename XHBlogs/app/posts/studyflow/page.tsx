@@ -33,7 +33,7 @@ export function generateMetadata(): Metadata {
 
 export default function StudyFlowPage() {
   return (
-    <div id="studyflow-page" className={styles.page}>
+    <div id="studyflow-page" className={styles.page} data-standalone-page>
       <header className={styles.header}>
         <div className={`${styles.wrap} ${styles.headerInner}`}>
           <a className={styles.brand} href="#studyflow-page" aria-label="StudyFlow，回到页首">
