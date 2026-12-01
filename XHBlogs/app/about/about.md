@@ -23,6 +23,7 @@ description: 曾子丞 —— 数学、技术、摄影与持续探索。
 
 **🌟 站内其他入口**
 
+* [StudyFlow](/posts/studyflow)，我做的开源 AI 学习 Skill，可以用来理解概念、制定学习路线和精读资料。
 * [校园地图](/portfolio/map/) —— 南科大交互地图，42 个地标可标注地点与备注（点开看看食堂笔记）。
 * [晚霞颜色实验室](/portfolio/about/?lab=sunset) —— 在线分析晚霞照片的颜色构成。
 * [博客](/portfolio/blog/) —— 记录学习与探索的过程。
