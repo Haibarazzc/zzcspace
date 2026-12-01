@@ -210,7 +210,7 @@
   gap: clamp(34px, 9vw, 130px);
 }
 
-.motivationGrid .lead + p {
+.motivationCopy > p:not(.lead) {
   max-width: 34em;
   margin-top: 15px;
   color: var(--muted);
@@ -236,6 +236,13 @@
   font-size: clamp(19px, 2.45vw, 27px);
   font-weight: 740;
   line-height: 1.45;
+}
+
+.planLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 20px;
+  margin-top: 9px;
 }
 
 .practice,
@@ -284,6 +291,84 @@
   margin-top: 8px;
 }
 
+.capabilities,
+.paths {
+  padding-block: clamp(50px, 6.5vw, 87px) var(--section);
+  border-top: 1px solid var(--rule);
+}
+
+.abilityList,
+.pathGrid {
+  margin-top: clamp(25px, 5vw, 53px);
+}
+
+.abilityList > li {
+  display: grid;
+  grid-template-columns: minmax(108px, .58fr) minmax(0, 2.42fr);
+  align-items: start;
+  gap: clamp(16px, 3vw, 42px);
+  padding-block: 19px;
+  border-top: 1px solid var(--rule);
+}
+
+.abilityList > li:last-child {
+  border-bottom: 1px solid var(--rule);
+}
+
+.abilityList h3 {
+  font-size: 20px;
+}
+
+.abilityList dl,
+.adjustments dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(13px, 2.6vw, 32px);
+}
+
+.abilityList dt,
+.adjustments dt {
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 720;
+}
+
+.abilityList dd,
+.adjustments dd {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.65;
+}
+
+.pathGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.17fr) repeat(2, minmax(0, .915fr));
+  gap: clamp(22px, 3vw, 38px);
+}
+
+.pathGrid article {
+  padding-block: 22px;
+  border-block: 1px solid var(--rule);
+}
+
+.pathGrid article:first-child {
+  padding-inline: clamp(18px, 2.2vw, 30px);
+  border: 1px solid var(--rule);
+  border-top: 2px solid var(--accent);
+  border-radius: 12px;
+  background: var(--tint);
+}
+
+.pathGrid h3 {
+  margin-top: 7px;
+}
+
+.pathGrid article p:not(.period) {
+  margin-top: 10px;
+  color: var(--muted);
+}
+
 .timeline {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -291,18 +376,31 @@
   border-top: 1px solid var(--rule);
 }
 
-.timeline li {
+.timeline > li {
   position: relative;
   padding: 25px clamp(12px, 2.7vw, 36px) 0 0;
 }
 
-.timeline li + li {
+.timeline > li + li {
   padding-left: clamp(19px, 2.5vw, 36px);
   border-left: 1px solid var(--rule);
 }
 
 .timeline h3 {
   margin-top: 7px;
+}
+
+.stageActions {
+  display: grid;
+  gap: 7px;
+  margin-top: 9px;
+  padding-inline-start: 17px;
+  color: var(--muted);
+  list-style: disc;
+}
+
+.stageActions li::marker {
+  color: var(--accent);
 }
 
 .timeline p.target {
@@ -316,6 +414,28 @@
 .review {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: start;
+}
+
+.adjustments {
+  grid-column: 1 / -1;
+  padding-top: 20px;
+  border-top: 1px solid var(--rule);
+}
+
+.adjustments dl {
+  margin-top: 16px;
+}
+
+.outlook {
+  padding-block: var(--section);
+  border-top: 1px solid var(--rule);
+  background: var(--tint);
+}
+
+.outlook .lead + p {
+  max-width: 40em;
+  margin-top: 14px;
+  color: var(--muted);
 }
 
 .reviewList li {
@@ -373,6 +493,9 @@
   .motivationGrid,
   .practiceGrid,
   .review,
+  .pathGrid,
+  .abilityList > li,
+  .adjustments dl,
   .timeline {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -385,11 +508,15 @@
     aspect-ratio: 1.5;
   }
 
-  .timeline li,
-  .timeline li + li {
+  .timeline > li,
+  .timeline > li + li {
     padding: 22px 0;
     border: 0;
     border-bottom: 1px solid var(--rule);
+  }
+
+  .pathGrid article {
+    padding-block: 17px;
   }
 
   .footerBar {
@@ -407,5 +534,21 @@
 
   .headerBar nav {
     font-size: 13px;
+  }
+
+  .abilityList dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 7px;
+  }
+
+  .abilityList dl > div {
+    display: grid;
+    grid-template-columns: 76px minmax(0, 1fr);
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .abilityList dd {
+    margin-top: 0;
   }
 }
