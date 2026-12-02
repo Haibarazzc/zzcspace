@@ -82,7 +82,9 @@ body:has([data-standalone-page]) [data-blog-chrome] {
 /* 2. 基础环境与性能优化 */
 @layer base {
   :root {
-    --font-serif: var(--font-serif), "Source Han Serif SC", "Noto Serif SC", "Songti SC", "SimSun", serif;
+    --font-geist-sans: "Geist Variable";
+    --font-geist-mono: "Geist Mono Variable";
+    --font-serif: "Noto Serif SC Variable", "Source Han Serif SC", "Noto Serif SC", "Songti SC", "SimSun", serif;
   }
 
   body {
