@@ -2,6 +2,8 @@
 
 线上地址：**https://zzcspace.com**。博客 + 个人门户，单一仓库维护。
 
+[鹈鹕骑行 · 在线体验](https://zzcspace.com/pelican-cycle)
+
 **推送到 `main` 分支即自动部署**（Vercel 检测到 push 后自动构建，约 1-4 分钟上线）。
 线上内容永远等于仓库内容，没有任何一台设备持有「特权版本」。
 

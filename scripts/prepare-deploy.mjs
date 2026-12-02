@@ -9,8 +9,9 @@ const output = join(root, 'deploy-site')
 const blog = join(root, 'XHBlogs', 'out')
 const portfolio = join(root, 'ZZC', 'dist')
 const api = join(root, 'api')
+const pelican = join(root, 'pelican-cycle.html')
 
-for (const file of [join(blog, 'index.html'), join(portfolio, 'about', 'index.html'),
+for (const file of [join(blog, 'index.html'), join(portfolio, 'about', 'index.html'), pelican,
   ...['map-notes.ts', 'track.ts', 'logs.ts'].map(name => join(api, name))]) {
   if (!existsSync(file)) throw new Error('Missing build input: ' + file)
 }
@@ -24,6 +25,7 @@ for (const name of readdirSync(output)) {
 }
 cpSync(blog, output, { recursive: true, filter: source => source !== join(blog, 'portfolio') })
 cpSync(portfolio, join(output, 'portfolio'), { recursive: true })
+copyFileSync(pelican, join(output, 'pelican-cycle.html'))
 // These handlers need no packages. Ship executable JavaScript so Vercel does not
 // have to type-check TypeScript outside the source project's development setup.
 mkdirSync(join(output, 'api'))
