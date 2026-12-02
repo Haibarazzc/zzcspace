@@ -13,8 +13,8 @@ export default function Navbar() {
   const pathname = usePathname();
   const [lang, setLang] = useState<'zh' | 'en'>('zh');
   const NAV_NAMES: Record<'zh' | 'en', string[]> = {
-    zh: ['首页', '个人介绍', '杂谈', '归档', '照片墙', '音乐', '赛车', '贪吃蛇', '校园地图', '3D 沙盘', '樱花古境', '狮小新', '雨夜便利店'],
-    en: ['Home', 'About', 'Chatter', 'Archive', 'Photos', 'Music', 'Racing', 'Snake', 'Campus map', '3D Sandbox', 'Sakura Courtyard', 'Lion Mascot', 'Rainy Konbini'],
+    zh: ['首页', '个人介绍', '杂谈', '归档', '照片墙', '音乐', '赛车', '贪吃蛇', '校园地图', '互动项目'],
+    en: ['Home', 'About', 'Chatter', 'Archive', 'Photos', 'Music', 'Racing', 'Snake', 'Campus map', 'Interactive Projects'],
   };
 
   // --- 🌟 物理引擎：菜单转动逻辑 ---
@@ -83,10 +83,7 @@ export default function Navbar() {
     { name: '赛车', href: '/game' },
     { name: '贪吃蛇', href: '/snake' },
     { name: '校园地图', href: '/portfolio/map/', external: true },
-    { name: '3D 沙盘', href: '/portfolio/campus3d/', external: true },
-    { name: '樱花古境', href: '/portfolio/qixia/', external: true },
-    { name: '狮小新', href: '/portfolio/shizi/', external: true },
-    { name: '雨夜便利店', href: '/portfolio/rainy-store/', external: true },
+    { name: '互动项目', href: '/projects' },
   ];
 
   // 🌟 核心：过滤掉“灵境”，专供手机端使用，保证圆盘自动重新均匀排布
@@ -118,7 +115,7 @@ export default function Navbar() {
                 );
               }
               return (
-                <Link key={link.href} href={link.href} className={`relative py-1 transition-colors ${isActive ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-700 dark:text-slate-200 hover:text-indigo-600'}`}>
+                <Link key={link.href} href={link.href} aria-current={isActive ? 'page' : undefined} className={`relative py-1 transition-colors ${isActive ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-700 dark:text-slate-200 hover:text-indigo-600'}`}>
                   {link.name}
                   {isActive && <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 bg-indigo-500 rounded-full animate-pulse"></span>}
                 </Link>
@@ -207,6 +204,7 @@ export default function Navbar() {
                         <motion.div style={{ rotate: inverseRotation }} className="w-full h-full">
                           <a
                             href={link.href}
+                            aria-current={isActive ? 'page' : undefined}
                             onClick={() => setIsMobileMenuOpen(false)}
                             className={`flex items-center justify-center w-full h-full rounded-full transition-all duration-300 ${
                               isActive 
