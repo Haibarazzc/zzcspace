@@ -63,14 +63,39 @@ test('fixed-step handling produces identical races at 30, 60 and 120 Hz', () => 
   }
 });
 
-test('stationary drifting cannot farm boost; valid drifting creates charge and release boost', () => {
+test('countersteering holds the drift, with charge and strong mini turbo awarded on a clean exit', () => {
   const parked = running({ autoAccelerate: false, mode: 'practice' });
   tick(parked, 5, { ...EMPTY_INPUT, drift: true, steer: 1 });
-  assert.equal(parked.player.charge, 0); assert.equal(parked.player.speed, 0);
-  const race = running({ mode: 'practice' }); tick(race, 3, drive);
-  tick(race, 1.6, { ...EMPTY_INPUT, drift: true, steer: .28 });
-  assert.ok(race.player.charge > 35); assert.ok(race.player.drifting);
-  tick(race, .05); assert.ok(race.player.miniTime > .8); assert.equal(race.player.drifting, false);
+  assert.equal(parked.player.driftCharge, 0);
+  assert.equal(parked.player.speed, 0);
+  const race = running({ mode: 'practice' }); tick(race, 3);
+  tick(race, .15, { ...EMPTY_INPUT, drift: true, steer: .55 });
+  tick(race, .4, { ...EMPTY_INPUT, drift: true });
+  const beforeCounterSteer = race.player.offset;
+  tick(race, .85, { ...EMPTY_INPUT, drift: true, steer: -.65 });
+  assert.ok(race.player.driftTime > 1.35);
+  assert.ok(race.player.yaw > 0);
+  assert.ok(race.player.offset < beforeCounterSteer);
+  assert.equal(race.player.charge, 0);
+  assert.ok(race.player.driftCharge > 35);
+  tick(race, .05);
+  assert.ok(race.player.miniTime > .8);
+  assert.ok(race.player.charge > 35);
+  assert.equal(race.player.drifting, false);
+});
+
+test('wall contact discards a pending drift and does not award a mini turbo', () => {
+  const race = running({ mode: 'practice' });
+  tick(race, 2);
+  tick(race, .55, { ...EMPTY_INPUT, drift: true, steer: .25 });
+  assert.ok(race.player.driftCharge > 0);
+  race.player.offset = race.track.width / 2 - 1.35;
+  race.player.lateral = 16;
+  tick(race, .1, { ...EMPTY_INPUT, drift: true, steer: 1 });
+  assert.ok(race.player.collisionTime > 0);
+  assert.equal(race.player.driftCharge, 0);
+  assert.equal(race.player.charge, 0);
+  assert.equal(race.player.miniTime, 0);
 });
 
 test('nitro is bounded, needs a new press, and expiry restores base top speed', () => {
@@ -80,6 +105,15 @@ test('nitro is bounded, needs a new press, and expiry restores base top speed', 
   assert.ok(race.player.boostTime > 0);
   tick(race, 5, { ...EMPTY_INPUT, boost: true }); assert.equal(race.player.tanks, 0); assert.equal(race.boostsUsed, 1);
   tick(race, 6, drive); assert.ok(race.player.speed <= CARS[0].maxSpeed + .001);
+});
+
+test('a nitro tap between physics steps survives until the next step', () => {
+  const race = running({ mode: 'practice' });
+  tick(race, 2);
+  race.update(0, { ...EMPTY_INPUT, boost: true });
+  race.update(1 / 120, EMPTY_INPUT);
+  assert.equal(race.boostsUsed, 1);
+  assert.ok(race.player.boostTime > 0);
 });
 
 test('wall hits and pair collisions stay on the road, including across lap seam', () => {
@@ -111,6 +145,21 @@ test('AI reacts to nearby cars and difficulty changes actual race pace', () => {
   assert.ok(hard.racers.every(r => Number.isFinite(r.distance) && Number.isFinite(r.speed)));
 });
 
+test('an opponent yields to a slower car in its lane while lining up a pass', () => {
+  const race = running();
+  race.racers.forEach((racer, i) => { racer.distance = 620 + i * 70; });
+  Object.assign(race.player, { distance: 110, speed: 24, offset: -4.5 });
+  const opponent = race.racers[1];
+  Object.assign(opponent, { distance: 100, speed: 55, offset: -4.5, targetLane: -4.5, aiDecision: 0 });
+  tick(race, 1 / 120);
+  assert.notEqual(opponent.targetLane, -4.5);
+  assert.ok(opponent.speed < 55);
+  assert.ok(opponent.distance > 100 && opponent.distance < 101);
+  assert.equal(opponent.boostTime, 0);
+});
+
 test('time formatting handles missing records', () => {
-  assert.equal(formatTime(65.123), '01:05.123'); assert.equal(formatTime(Infinity), '--:--.---');
+  assert.equal(formatTime(65.123), '01:05.123');
+  assert.equal(formatTime(59.9999), '01:00.000');
+  assert.equal(formatTime(Infinity), '--:--.---');
 });

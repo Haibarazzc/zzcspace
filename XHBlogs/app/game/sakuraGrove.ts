@@ -37,6 +37,7 @@ function createFlowerGeometry() {
 }
 
 const BLOSSOM_COLORS = ['#fff1f1', '#f3cdda', '#edb8cc', '#ffe9ed', '#e2b0c4'];
+const BARK_COLORS = ['#554449', '#372d32', '#45383b'].map(color => new THREE.Color(color));
 
 // game 档：侧枝 5→3、细枝 4→3、每点花 3→2，单棵约 750 朵（full 约 2500）
 function buildOneTree(seed: number, game: boolean) {
@@ -50,13 +51,15 @@ function buildOneTree(seed: number, game: boolean) {
   const branch = (points: THREE.Vector3[], base: number, tip: number, segments: number, sides: number) => {
     const curve = new THREE.CatmullRomCurve3(points), geometry = new THREE.TubeGeometry(curve, segments, 1, sides, false);
     const positions = geometry.getAttribute('position'), colors: number[] = [];
+    const p = new THREE.Vector3();
     for (let i = 0; i <= segments; i++) {
       const t = i / segments, center = curve.getPointAt(t), radius = THREE.MathUtils.lerp(base, tip, t);
       for (let j = 0; j <= sides; j++) {
-        const k = i * (sides + 1) + j, p = new THREE.Vector3().fromBufferAttribute(positions, k);
+        const k = i * (sides + 1) + j;
+        p.fromBufferAttribute(positions, k);
         const furrow = 1 + 0.065 * Math.sin(j / sides * Math.PI * 8 + seed) + 0.025 * Math.sin(t * 22 + seed);
         p.sub(center).multiplyScalar(radius * furrow).add(center); positions.setXYZ(k, p.x, p.y, p.z);
-        const color = new THREE.Color(j % 3 === 0 ? '#554449' : j % 3 === 1 ? '#372d32' : '#45383b');
+        const color = BARK_COLORS[j % 3];
         colors.push(color.r, color.g, color.b);
       }
     }
@@ -118,23 +121,52 @@ export interface SakuraTreeSpec { x: number; z: number; seed: number; scale?: nu
 
 export function buildSakuraGrove(specs: SakuraTreeSpec[]) {
   const group = new THREE.Group();
-  const allBranches: THREE.BufferGeometry[] = [];
-  const allFlowers: Instance[] = [];
-  for (const spec of specs) {
-    const tree = buildOneTree(spec.seed, true);
-    const place = new THREE.Matrix4().compose(
-      new THREE.Vector3(spec.x, 0, spec.z), new THREE.Quaternion(),
-      new THREE.Vector3(spec.scale ?? 1, spec.scale ?? 1, spec.scale ?? 1));
-    tree.branches.forEach(g => { g.applyMatrix4(place); allBranches.push(g); });
-    tree.flowers.forEach(i => allFlowers.push({ matrix: place.clone().multiply(i.matrix), color: i.color }));
-  }
   const flowerGeo = createFlowerGeometry();
   const flowerMat = new THREE.MeshStandardMaterial({ roughness: 0.95, side: THREE.DoubleSide, vertexColors: true, emissive: '#c1789c', emissiveIntensity: 0.03 });
   const branchMat = new THREE.MeshStandardMaterial({ roughness: 1, vertexColors: true });
-  const flowerMesh = new THREE.InstancedMesh(flowerGeo, flowerMat, allFlowers.length);
-  allFlowers.forEach((v, i) => { flowerMesh.setMatrixAt(i, v.matrix); flowerMesh.setColorAt(i, v.color); });
-  const bark = new THREE.Mesh(mergeGeometries(allBranches)!, branchMat);
-  bark.castShadow = true; bark.receiveShadow = true;
-  group.add(bark, flowerMesh);
-  return group;
+  const chunks: { flowers: THREE.InstancedMesh; count: number; center: THREE.Vector3 }[] = [];
+  const place = new THREE.Matrix4();
+  const rotation = new THREE.Quaternion();
+  const position = new THREE.Vector3();
+  const scale = new THREE.Vector3();
+
+  // Give nearby trees their full flower geometry while letting the renderer cull
+  // stretches of the circuit that are behind the chase camera.
+  for (let first = 0; first < specs.length; first += 4) {
+    const branches: THREE.BufferGeometry[] = [];
+    const flowerBands: Instance[][] = [[], [], [], []];
+    for (const spec of specs.slice(first, first + 4)) {
+      const tree = buildOneTree(spec.seed, true);
+      place.compose(position.set(spec.x, 0, spec.z), rotation, scale.setScalar(spec.scale ?? 1));
+      tree.branches.forEach(geometry => branches.push(geometry.applyMatrix4(place)));
+      // Each quarter of the buffer has flowers from all trees in this chunk.
+      tree.flowers.forEach((flower, i) => {
+        flowerBands[i % flowerBands.length].push({ matrix: flower.matrix.premultiply(place), color: flower.color });
+      });
+    }
+    const blooms = flowerBands.flat();
+    const flowers = new THREE.InstancedMesh(flowerGeo, flowerMat, blooms.length);
+    blooms.forEach((flower, i) => {
+      flowers.setMatrixAt(i, flower.matrix);
+      flowers.setColorAt(i, flower.color);
+    });
+    flowers.computeBoundingSphere();
+    const barkGeometry = mergeGeometries(branches)!;
+    branches.forEach(geometry => geometry.dispose());
+    const bark = new THREE.Mesh(barkGeometry, branchMat);
+    bark.castShadow = true;
+    bark.receiveShadow = true;
+    group.add(bark, flowers);
+    chunks.push({ flowers, count: blooms.length, center: flowers.boundingSphere!.center });
+  }
+  return {
+    group,
+    updateDetail(camera: THREE.Vector3, low: boolean) {
+      for (const chunk of chunks) {
+        const near = camera.distanceToSquared(chunk.center) < 145 ** 2;
+        const detail = near ? (low ? .5 : 1) : (low ? .25 : .5);
+        chunk.flowers.count = Math.ceil(chunk.count * detail);
+      }
+    },
+  };
 }

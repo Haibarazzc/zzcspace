@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import Navbar from '../../components/Navbar';
 import PageTransition from '../../components/PageTransition';
 import RacerGame from './RacerGame';
@@ -19,7 +20,7 @@ export default function GamePage() {
               樱花公路
             </h1>
             <span className="text-[10px] text-slate-500 dark:text-slate-300 font-sans tracking-[0.16em]">3D ARCADE RACING</span>
-            <a href="/" className="md:hidden ml-auto text-[11px] text-slate-600 dark:text-slate-300 font-sans">返回首页</a>
+            <Link href="/" className="md:hidden ml-auto text-[11px] text-slate-600 dark:text-slate-300 font-sans">返回首页</Link>
           </header>
           <RacerGame />
         </main>

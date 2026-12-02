@@ -5,6 +5,11 @@ export type Phase = 'garage' | 'countdown' | 'racing' | 'paused' | 'finished';
 export interface RaceConfig { track: TrackId; car: number; difficulty: number; laps: number; mode: Mode; autoAccelerate: boolean }
 export interface Input { steer: number; accelerate: boolean; brake: boolean; drift: boolean; boost: boolean }
 export const EMPTY_INPUT: Input = { steer: 0, accelerate: false, brake: false, drift: false, boost: false };
+export const MINI_TURBO_TIME = .48;
+export const STRONG_TURBO_TIME = 1.35;
+export const NITRO_DURATION = 2.7;
+const MIN_DRIFT_SPEED = 16;
+const STEP = 1 / 120;
 export const CARS = [
   { name: '樱色流星', label: '均衡型', color: '#f05d86', maxSpeed: 62, acceleration: 23, handling: 1, boost: 1 },
   { name: '海盐闪电', label: '操控型', color: '#28b5ca', maxSpeed: 59, acceleration: 25, handling: 1.18, boost: 1 },
@@ -18,7 +23,8 @@ export const clamp = (n: number, min: number, max: number) => Math.max(min, Math
 export const wrap = (n: number, length: number) => ((n % length) + length) % length;
 export function formatTime(seconds: number) {
   if (!Number.isFinite(seconds) || seconds < 0) return '--:--.---';
-  return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${(seconds % 60).toFixed(3).padStart(6, '0')}`;
+  const ms = Math.round(seconds * 1000);
+  return `${String(Math.floor(ms / 60_000)).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}.${String(ms % 1000).padStart(3, '0')}`;
 }
 export interface TrackPoint { x: number; z: number; tx: number; tz: number; nx: number; nz: number; curvature: number }
 export interface Track { id: TrackId; points: TrackPoint[]; length: number; width: number; pads: number[]; sample: (distance: number, offset?: number) => TrackPoint }
@@ -71,14 +77,30 @@ export function makeTrack(id: TrackId): Track {
   };
 }
 
+export function upcomingTurn(track: Track, distance: number) {
+  for (let ahead = 18; ahead <= 108; ahead += 10) {
+    const start = track.sample(distance + ahead - 9);
+    const end = track.sample(distance + ahead + 9);
+    const angle = Math.atan2(start.tz * end.tx - start.tx * end.tz, start.tx * end.tx + start.tz * end.tz);
+    if (Math.abs(angle) >= .2) {
+      // With the chase camera facing +Z, the track's +X is screen left.
+      return { left: angle > 0, sharp: Math.abs(angle) > .4, distance: ahead - 9 };
+    }
+  }
+  return null;
+}
+
 export interface Racer {
   id: number; name: string; color: string; distance: number; offset: number; speed: number; lateral: number;
-  yaw: number; drifting: boolean; driftTime: number; driftCharge: number; charge: number; tanks: number;
+  yaw: number; steering: number; braking: boolean; drifting: boolean; driftDirection: number;
+  driftTime: number; driftCharge: number; charge: number; tanks: number;
   boostTime: number; miniTime: number; collisionTime: number; padCooldown: number; finishedAt: number | null;
   lap: number; lapStart: number; lapTimes: number[]; targetLane: number; aiDecision: number;
 }
 const AI_NAMES = ['晚风', '小橘', '白夜', '星野', '汽水', '山雀', '青柠'];
 const AI_COLORS = ['#329ccf', '#edaa37', '#9975d1', '#f5f3e8', '#45bfa1', '#ea7358', '#a9bd46'];
+const AI_SKILL = [.79, .94, 1.065];
+const AI_LANES = [-9, -4.5, 0, 4.5, 9];
 export class Race {
   config: RaceConfig;
   track: Track;
@@ -95,6 +117,7 @@ export class Race {
   recoveryTime = 0;
   private accumulator = 0;
   private boostHeld = false;
+  private boostQueued = false;
   constructor(config: RaceConfig) {
     this.config = { ...config };
     this.track = makeTrack(config.track);
@@ -110,35 +133,43 @@ export class Race {
   get place() { return this.order.findIndex(r => r.id === 0) + 1; }
   reset() {
     this.phase = 'garage'; this.time = 0; this.countdown = 3.5; this.accumulator = 0;
-    this.totalDrift = 0; this.boostsUsed = 0; this.topSpeed = 0; this.recoveryTime = 0; this.message = ''; this.messageTime = 0; this.boostHeld = false;
+    this.totalDrift = 0; this.boostsUsed = 0; this.topSpeed = 0; this.recoveryTime = 0; this.message = ''; this.messageTime = 0;
+    this.boostHeld = false; this.boostQueued = false;
     this.racers = Array.from({ length: this.config.mode === 'race' ? 8 : 1 }, (_, i) => {
       // All racers must cross the start line before completing a full lap.
       const grid = i === 0 ? 6 : i <= 6 ? i - 1 : 7;
       return { id: i, name: i === 0 ? '你' : AI_NAMES[i - 1], color: i === 0 ? CARS[this.config.car].color : AI_COLORS[i - 1],
         distance: -12 - Math.floor(grid / 2) * 9, offset: (grid % 2 === 0 ? -1 : 1) * 4,
-        speed: 0, lateral: 0, yaw: 0, drifting: false, driftTime: 0, driftCharge: 0, charge: 0, tanks: 1,
+        speed: 0, lateral: 0, yaw: 0, steering: 0, braking: false, drifting: false, driftDirection: 0,
+        driftTime: 0, driftCharge: 0, charge: 0, tanks: 1,
         boostTime: 0, miniTime: 0, collisionTime: 0, padCooldown: 0, finishedAt: null, lap: 0, lapStart: 0, lapTimes: [],
         targetLane: (grid % 2 === 0 ? -1 : 1) * 4, aiDecision: i * .16 };
     });
   }
   start() { this.reset(); this.phase = 'countdown'; }
   pause() {
-    if (this.phase === 'countdown' || this.phase === 'racing') { this.resumePhase = this.phase; this.phase = 'paused'; }
+    if (this.phase === 'countdown' || this.phase === 'racing') {
+      this.resumePhase = this.phase; this.phase = 'paused'; this.boostHeld = false; this.boostQueued = false;
+    }
   }
   resume() { if (this.phase === 'paused') this.phase = this.resumePhase; }
   notify(text: string) { this.message = text; this.messageTime = 1.8; }
   recover() {
-    if (this.phase !== 'racing') return;
-    this.player.offset = 0; this.player.lateral = 0; this.player.speed = 0;
-    this.player.drifting = false; this.player.driftTime = 0; this.player.driftCharge = 0;
-    this.player.boostTime = 0; this.player.miniTime = 0;
+    if (this.phase !== 'racing' || this.recoveryTime > 0) return;
+    const player = this.player;
+    player.offset = 0; player.lateral = 0; player.speed = 0;
+    player.steering = 0; player.yaw = 0; player.braking = false;
+    this.clearDrift(player);
+    player.boostTime = 0; player.miniTime = 0;
     this.recoveryTime = 2; this.notify('已回到赛道 · 等待 2 秒');
   }
   update(dt: number, input: Input) {
     if (this.phase === 'garage' || this.phase === 'paused' || this.phase === 'finished') return;
+    if (this.phase === 'racing' && input.boost && !this.boostHeld) this.boostQueued = true;
+    this.boostHeld = input.boost;
     // Fixed steps prevent tunneling, and preserve the same handling on 30/60/120 Hz displays.
     this.accumulator += clamp(dt, 0, .1);
-    while (this.accumulator >= 1 / 120) { this.step(1 / 120, input); this.accumulator -= 1 / 120; }
+    while (this.accumulator >= STEP) { this.step(STEP, input); this.accumulator -= STEP; }
   }
   private step(dt: number, input: Input) {
     if (this.phase === 'finished') return;
@@ -149,80 +180,71 @@ export class Race {
     }
     this.time += dt; this.messageTime = Math.max(0, this.messageTime - dt);
     const p = this.player, car = CARS[this.config.car];
-    const boostPressed = input.boost && !this.boostHeld;
-    this.boostHeld = input.boost;
-    if (boostPressed && p.tanks > 0 && p.boostTime <= 0 && p.speed > 8) {
-      p.tanks--; p.boostTime = 2.7 * car.boost; this.boostsUsed++; this.notify('氮气加速');
+    if (this.boostQueued && p.tanks > 0 && p.boostTime <= 0 && p.speed > 8) {
+      p.tanks--; p.boostTime = NITRO_DURATION * car.boost; this.boostsUsed++; this.notify('氮气加速');
     }
+    this.boostQueued = false;
+    const edge = this.track.width / 2 - 1.3;
     for (const r of this.racers) {
       if (r.finishedAt !== null) continue;
       if (r.id === 0 && this.recoveryTime > 0) { this.recoveryTime = Math.max(0, this.recoveryTime - dt); continue; }
       r.collisionTime = Math.max(0, r.collisionTime - dt);
       r.padCooldown = Math.max(0, r.padCooldown - dt);
-      r.boostTime = Math.max(0, r.boostTime - dt); r.miniTime = Math.max(0, r.miniTime - dt);
+      if (r.boostTime > 0) r.boostTime = Math.max(0, r.boostTime - dt);
+      else r.miniTime = Math.max(0, r.miniTime - dt);
       const road = this.track.sample(r.distance + 8);
-      let steer = input.steer, brake = input.brake, accelerate = input.accelerate || this.config.autoAccelerate;
-      let drift = input.drift && Math.abs(steer) > .1 && r.speed > 16;
-      let limit = car.maxSpeed, acceleration = car.acceleration, handling = car.handling;
-      if (r.id > 0) {
-        const skill = [.79, .94, 1.065][this.config.difficulty];
-        const curve = Math.max(Math.abs(road.curvature), Math.abs(this.track.sample(r.distance + 45).curvature));
-        limit = (58 + r.id * .9) * skill * clamp(1 - curve * 10, .66, 1);
-        acceleration = 19 + r.id % 3 * 2; handling = 1;
-        // Bounded catch-up changes speed, never position or lap progress.
-        limit += clamp((p.distance - r.distance) * .007, -2, 3);
-        r.aiDecision -= dt;
-        if (r.aiDecision <= 0) {
-          r.aiDecision = .35 + (r.id % 3) * .1;
-          const lanes = [-8, -4, 0, 4, 8];
-          let best = Infinity;
-          for (const lane of lanes) {
-            let cost = Math.abs(lane - r.offset) * .2 + Math.abs(lane - Math.sign(road.curvature) * 3) * .09;
-            for (const other of this.racers) {
-              if (other === r || other.finishedAt !== null) continue;
-              const gap = wrap(other.distance - r.distance + this.track.length / 2, this.track.length) - this.track.length / 2;
-              if (gap > -7 && gap < 38) cost += Math.max(0, 5 - Math.abs(other.offset - lane)) * (gap < 15 ? 3 : 1);
-            }
-            if (cost < best) { best = cost; r.targetLane = lane; }
-          }
-          if (r.tanks > 0 && r.boostTime <= 0 && curve < .007 && r.speed > 30) { r.tanks--; r.boostTime = 2.3; }
-        }
-        steer = clamp((r.targetLane - r.offset) * .12 + road.curvature * r.speed * .8, -.7, .7);
-        accelerate = true; brake = false; drift = curve > .007 && r.speed > 26;
+      const opponent = r.id > 0 ? this.opponentInput(r, road, dt) : null;
+      const steer = opponent?.steer ?? input.steer;
+      const brake = !opponent && input.brake;
+      const accelerate = opponent !== null || input.accelerate || this.config.autoAccelerate;
+      const limit = opponent?.limit ?? car.maxSpeed;
+      const acceleration = opponent ? 19 + r.id % 3 * 2 : car.acceleration;
+      const handling = opponent ? 1 : car.handling;
+
+      const wantsDrift = opponent?.drift ?? input.drift;
+      const steeringIntoWall = Math.abs(r.offset) > edge - 1 && r.offset * steer > 0;
+      if (brake || r.speed < MIN_DRIFT_SPEED || r.collisionTime > 0) {
+        this.clearDrift(r);
+      } else if (wantsDrift && (r.drifting || (!steeringIntoWall && Math.abs(steer) > .1))) {
+        if (!r.drifting) r.driftDirection = Math.sign(steer);
+        r.drifting = true;
+      } else {
+        r.drifting = false;
       }
+
       const boosted = r.boostTime > 0 || r.miniTime > 0;
-      const cap = limit + (r.boostTime > 0 ? 23 : r.miniTime > 0 ? 12 : 0);
+      const boostCap = limit + (r.boostTime > 0 ? 23 : r.miniTime > 0 ? 12 : 0);
+      const cap = Math.min(boostCap, opponent?.trafficLimit ?? Infinity);
+      r.steering += (steer - r.steering) * Math.min(1, dt * 15);
+      r.braking = brake || (opponent !== null && r.speed > cap + 4);
       if (brake) r.speed -= 44 * dt;
-      else if (accelerate) { if (r.speed < cap) r.speed = Math.min(cap, r.speed + acceleration * (boosted ? 1.75 : 1) * dt); }
+      else if (accelerate) r.speed = Math.max(r.speed, Math.min(cap, r.speed + acceleration * (boosted ? 1.75 : 1) * dt));
       else r.speed -= 10 * dt;
-      if (r.speed > cap) r.speed = Math.max(cap, r.speed - 18 * dt);
+      if (r.speed > cap) r.speed = Math.max(cap, r.speed - (r.braking ? 35 : 18) * dt);
       r.speed = clamp(r.speed, 0, 94);
-      if (drift) {
+      if (r.drifting) {
         r.driftTime += dt;
-        // Steer + speed are required: holding Shift while parked cannot generate nitro.
-        const charge = dt * (24 + Math.abs(steer) * 12);
-        r.driftCharge += charge; this.addCharge(r, charge);
+        // Show pending charge during the slide. A clean exit banks it, contact loses it.
+        const charge = dt * (20 + Math.abs(steer) * 16);
+        r.driftCharge = Math.min(200, r.driftCharge + charge);
         r.speed = Math.max(0, r.speed - dt * 4);
         if (r.id === 0) this.totalDrift += dt;
-      } else if (r.drifting) {
-        if (r.driftTime > .48 && r.driftCharge > 12) {
-          r.miniTime = r.driftTime > 1.35 ? 1.05 : .62;
-          if (r.id === 0) this.notify(r.driftTime > 1.35 ? '完美漂移 · 强力小喷' : '漂移小喷');
-        }
-        r.driftTime = 0; r.driftCharge = 0;
       }
-      r.drifting = drift;
-      const lateralTarget = steer * r.speed * (drift ? .37 : .25) * handling - road.curvature * r.speed * r.speed * .22;
-      r.lateral += (lateralTarget - r.lateral) * Math.min(1, dt * (drift ? 3.7 : 9));
+      // Countersteering corrects the path while the nose keeps its original drift angle.
+      const slide = r.drifting ? r.driftDirection * .11 : 0;
+      const lateralTarget = (r.steering * .25 + slide) * r.speed * handling - road.curvature * r.speed * r.speed * .22;
+      r.lateral += (lateralTarget - r.lateral) * Math.min(1, dt * (r.drifting ? 4.2 : 10));
       r.offset += r.lateral * dt;
-      r.yaw += ((steer * (drift ? .58 : .19) - r.lateral * .005) - r.yaw) * dt * 8;
-      const edge = this.track.width / 2 - 1.3;
+      const yaw = r.steering * .19 + (r.drifting ? r.driftDirection * .38 : 0) - r.lateral * .005;
+      r.yaw += (yaw - r.yaw) * dt * 8;
       if (Math.abs(r.offset) > edge) {
         r.offset = clamp(r.offset, -edge, edge);
         r.lateral *= -.22;
+        const interrupted = r.driftTime > 0;
+        this.clearDrift(r);
         if (r.collisionTime <= 0) {
           r.speed *= .72; r.collisionTime = .7;
-          if (r.id === 0) this.notify('擦碰护栏');
+          if (r.id === 0) this.notify(interrupted ? '擦碰护栏 · 漂移中断' : '擦碰护栏');
         }
       } else if (Math.abs(r.offset) > edge - 1) r.speed = Math.max(0, r.speed - 12 * dt);
       const before = r.distance;
@@ -251,13 +273,14 @@ export class Race {
     for (let i = 0; i < this.racers.length; i++) for (let j = i + 1; j < this.racers.length; j++) {
       const a = this.racers[i], b = this.racers[j];
       if (a.finishedAt !== null || b.finishedAt !== null) continue;
-      const gap = wrap(b.distance - a.distance + this.track.length / 2, this.track.length) - this.track.length / 2;
+      const gap = this.gap(a, b);
       if (Math.abs(gap) < 4.2 && Math.abs(a.offset - b.offset) < 2.5) {
         const rear = gap > 0 ? a : b, front = gap > 0 ? b : a;
         const impact = a.collisionTime <= 0 && b.collisionTime <= 0;
         if (impact) { rear.speed = Math.min(rear.speed, front.speed * .86); front.speed *= .98; }
+        const interrupted = a.driftTime > 0;
+        this.clearDrift(a); this.clearDrift(b);
         const direction = a.offset >= b.offset ? 1 : -1;
-        const edge = this.track.width / 2 - 1.3;
         const separation = (2.55 - Math.abs(a.offset - b.offset)) / 2;
         a.offset = clamp(a.offset + direction * separation, -edge, edge);
         b.offset = clamp(b.offset - direction * separation, -edge, edge);
@@ -265,15 +288,99 @@ export class Race {
           if (Math.abs(a.offset) > Math.abs(b.offset)) b.offset = a.offset - direction * 2.55;
           else a.offset = b.offset + direction * 2.55;
         }
-        if (impact) { a.collisionTime = b.collisionTime = .65; if (i === 0) this.notify('发生碰撞 · 调整路线'); }
+        if (impact) {
+          a.collisionTime = b.collisionTime = .65;
+          if (i === 0) this.notify(interrupted ? '车身碰撞 · 漂移中断' : '发生碰撞 · 调整路线');
+        }
       }
+    }
+    for (const racer of this.racers) {
+      if (!racer.drifting && racer.driftTime > 0) this.finishDrift(racer);
     }
     this.topSpeed = Math.max(this.topSpeed, p.speed * 3.6);
     if (p.finishedAt !== null) { this.phase = 'finished'; this.notify('冲线！'); }
   }
+
+  private gap(from: Racer, to: Racer) {
+    const length = this.track.length;
+    return wrap(to.distance - from.distance + length / 2, length) - length / 2;
+  }
+
+  private opponentInput(racer: Racer, road: TrackPoint, dt: number) {
+    const lookAhead = 18 + racer.speed * .64;
+    const bend = this.track.sample(racer.distance + lookAhead);
+    const curve = Math.max(Math.abs(road.curvature), Math.abs(bend.curvature),
+      Math.abs(this.track.sample(racer.distance + lookAhead / 2).curvature));
+    const pace = (58 + racer.id * .9) * AI_SKILL[this.config.difficulty] * clamp(1 - curve * 15, .64, 1);
+    const limit = pace + clamp((this.player.distance - racer.distance) * .007, -2, 3);
+    racer.aiDecision -= dt;
+    const choosing = racer.aiDecision <= 0;
+    let trafficLimit = Infinity;
+    const laneCosts = choosing ? AI_LANES.map(lane => {
+      const racingLine = clamp(bend.curvature * 380, -4.5, 4.5);
+      return Math.abs(lane - racer.offset) * .15 + Math.abs(lane - racingLine) * .16
+        + (lane === racer.targetLane ? 0 : .7);
+    }) : null;
+    for (const other of this.racers) {
+      if (other === racer || other.finishedAt !== null) continue;
+      const gap = this.gap(racer, other);
+      if (gap < -32 || gap > 70) continue;
+      const relativeSpeed = other.speed - racer.speed;
+      const sameLane = Math.abs(other.offset - racer.offset) < 2.9;
+      if (sameLane && gap > 0 && gap < 12 + Math.max(0, -relativeSpeed) * .7) {
+        trafficLimit = Math.min(trafficLimit, Math.max(3, other.speed + (gap - 7) * 1.35));
+      }
+      if (!laneCosts) continue;
+      const predictedGap = gap + relativeSpeed * .72;
+      const projectedOffset = other.offset + other.lateral * .35;
+      if (Math.min(gap, predictedGap) > 30 || Math.max(gap, predictedGap) < -8) continue;
+      AI_LANES.forEach((lane, i) => {
+        const clearance = Math.min(Math.abs(other.offset - lane), Math.abs(projectedOffset - lane));
+        laneCosts[i] += Math.max(0, 4.3 - clearance) * (Math.abs(predictedGap) < 14 ? 3.2 : 1.15);
+      });
+    }
+    if (laneCosts) {
+      racer.aiDecision = .22 + (racer.id % 3) * .07;
+      racer.targetLane = AI_LANES[laneCosts.indexOf(Math.min(...laneCosts))];
+      if (racer.tanks > 0 && racer.boostTime <= 0 && !Number.isFinite(trafficLimit)
+        && curve < .007 && racer.speed > 32 && racer.collisionTime <= 0) {
+        racer.tanks--;
+        racer.boostTime = 2.3;
+      }
+    }
+    const drift = Math.abs(road.curvature) > .009 && racer.speed > 28;
+    const slipCorrection = drift ? (racer.driftDirection || Math.sign(road.curvature)) * .44 : 0;
+    const steer = clamp((racer.targetLane - racer.offset) * .16 - racer.lateral * .032
+      + road.curvature * racer.speed * .88 - slipCorrection, -.96, .96);
+    return { steer, limit, drift, trafficLimit };
+  }
+
+  private clearDrift(racer: Racer) {
+    racer.drifting = false;
+    racer.driftDirection = 0;
+    racer.driftTime = 0;
+    racer.driftCharge = 0;
+  }
+
+  private finishDrift(racer: Racer) {
+    const { driftTime, driftCharge } = racer;
+    this.clearDrift(racer);
+    if (driftTime < .2) return;
+    const strong = driftTime >= STRONG_TURBO_TIME;
+    const earnedTurbo = driftTime >= MINI_TURBO_TIME;
+    if (earnedTurbo) {
+      racer.miniTime = Math.max(racer.miniTime, strong ? 1.08 : .62);
+      if (racer.id === 0) this.notify(strong ? '强力小喷' : '漂移小喷');
+    }
+    this.addCharge(racer, driftCharge * (strong ? 1.18 : 1));
+  }
+
   private addCharge(r: Racer, amount: number) {
     if (r.tanks >= 2) return;
-    r.charge += amount;
-    if (r.charge >= 100) { r.charge -= 100; r.tanks++; if (r.id === 0) this.notify('氮气已就绪'); }
+    const total = r.charge + amount;
+    const gained = Math.min(2 - r.tanks, Math.floor(total / 100));
+    r.tanks += gained;
+    r.charge = r.tanks === 2 ? 0 : total % 100;
+    if (gained && r.id === 0) this.notify('氮气已就绪');
   }
 }

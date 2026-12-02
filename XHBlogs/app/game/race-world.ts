@@ -1,9 +1,23 @@
 import * as THREE from 'three';
-import { Race, type Racer, type Track, wrap } from './race-model';
+import { STRONG_TURBO_TIME, clamp, type Race, type Racer, type Track } from './race-model';
 import { buildSakuraGrove } from './sakuraGrove';
 
-type CarVisual = { group: THREE.Group; body: THREE.Group; wheels: THREE.Mesh[]; jets: THREE.Mesh[]; shadow: THREE.Mesh; label?: THREE.Sprite };
+type Wheel = { pivot: THREE.Group; tire: THREE.Mesh; front: boolean };
+type CarVisual = {
+  group: THREE.Group;
+  body: THREE.Group;
+  wheels: Wheel[];
+  jets: THREE.Mesh[];
+  tailLights: THREE.MeshBasicMaterial;
+  label?: THREE.Sprite;
+};
 type Particle = { mesh: THREE.Mesh; velocity: THREE.Vector3; life: number; maxLife: number };
+type MapLayout = { width: number; height: number; path: Path2D; scale: number; left: number; top: number };
+const CAR_PROFILES = [
+  { width: 1, roof: 1.70, spoiler: 1.56, wing: 2.65, stripe: .27, accent: '#fff7eb' },
+  { width: .96, roof: 1.87, spoiler: 1.34, wing: 2.35, stripe: .17, accent: '#d4fffe' },
+  { width: 1.05, roof: 1.60, spoiler: 1.8, wing: 2.68, stripe: .43, accent: '#303744' },
+];
 
 // A small procedural world: all scenery and vehicles ship with the game, no remote assets.
 export class RaceWorld {
@@ -11,20 +25,40 @@ export class RaceWorld {
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(62, 1, .2, 1800);
   private stage = new THREE.Group();
+  private carStage = new THREE.Group();
+  private effects = new THREE.Group();
   private cars: CarVisual[] = [];
+  private carIndex = -1;
   private particles: Particle[] = [];
   private particleCursor = 0;
+  private skids: THREE.InstancedMesh;
+  private skidCursor = 0;
+  private skidDistance: number | null = null;
+  private skidPositions = [new THREE.Vector3(), new THREE.Vector3()];
+  private skidTransform = new THREE.Object3D();
   private follow = new THREE.Vector3();
   private look = new THREE.Vector3();
-  private cameraReady = false;
+  private cameraMode: 'garage' | 'chase' | 'rear' | null = null;
+  private lastPlayer = new THREE.Vector3();
+  private playerPosition = new THREE.Vector3();
+  private cameraTarget = new THREE.Vector3();
+  private lookTarget = new THREE.Vector3();
+  private playerTravel = new THREE.Vector3();
   private sun = new THREE.DirectionalLight('#fff5da', 2.9);
   private elapsed = 0;
-  private textures = new Set<THREE.Texture>();
   private observer: ResizeObserver;
   private track: Track;
+  private grove: ReturnType<typeof buildSakuraGrove> | null = null;
+  private sceneryReady = false;
   private reducedMotion: boolean;
+  private lowQuality = false;
   private particleClock = 0;
-  constructor(private canvas: HTMLCanvasElement, private host: HTMLElement, race: Race, reducedMotion: boolean) {
+  private viewportWidth = 1;
+  private viewportHeight = 1;
+  private viewOffsetHeight = -1;
+  private map: MapLayout | null = null;
+
+  constructor(canvas: HTMLCanvasElement, private host: HTMLElement, race: Race, reducedMotion: boolean) {
     this.reducedMotion = reducedMotion;
     this.track = race.track;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
@@ -41,28 +75,65 @@ export class RaceWorld {
     this.sun.shadow.mapSize.set(1024, 1024);
     Object.assign(this.sun.shadow.camera, { left: -65, right: 65, top: 65, bottom: -65, near: 1, far: 420 });
     this.sun.shadow.bias = -.0007; this.sun.shadow.normalBias = .07;
-    this.scene.add(this.sun, this.sun.target, this.stage);
+    this.scene.add(this.sun, this.sun.target, this.stage, this.carStage, this.effects);
+    const skidGeometry = new THREE.PlaneGeometry(.24, 1).rotateX(-Math.PI / 2);
+    const skidMaterial = new THREE.MeshBasicMaterial({ color: '#29353b', transparent: true, opacity: .32, depthWrite: false });
+    this.skids = new THREE.InstancedMesh(skidGeometry, skidMaterial, 128);
+    this.skids.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.skids.frustumCulled = false;
+    this.effects.add(this.skids);
+    this.buildParticles();
     this.observer = new ResizeObserver(() => this.resize());
-    this.observer.observe(host); this.resize(); this.rebuild(race);
+    this.observer.observe(host);
+    this.resize();
+    this.rebuild(race);
   }
   private resize() {
-    const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight);
-    this.renderer.setSize(w, h, false); this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+    this.viewportWidth = Math.max(1, this.host.clientWidth);
+    this.viewportHeight = Math.max(1, this.host.clientHeight);
+    this.renderer.setSize(this.viewportWidth, this.viewportHeight, false);
+    this.viewOffsetHeight = -1;
   }
   setQuality(value: 'high' | 'low') {
-    this.renderer.setPixelRatio(value === 'low' ? 1 : Math.min(window.devicePixelRatio || 1, 1.6));
-    this.renderer.shadowMap.enabled = value === 'high'; this.resize();
+    this.lowQuality = value === 'low';
+    this.renderer.setPixelRatio(this.lowQuality ? 1 : Math.min(window.devicePixelRatio || 1, 1.6));
+    this.renderer.shadowMap.enabled = !this.lowQuality;
+    this.resize();
   }
   rebuild(race: Race) {
-    this.disposeStage(); this.track = race.track; this.cameraReady = false;
-    this.stage = new THREE.Group(); this.scene.add(this.stage);
-    this.buildScenery();
-    this.cars = race.racers.map(r => this.buildCar(r));
+    const changedTrack = !this.sceneryReady || this.track.id !== race.track.id;
+    this.track = race.track;
+    if (changedTrack) {
+      this.disposeGroup(this.stage);
+      this.grove = null;
+      this.map = null;
+      this.buildScenery();
+      this.sceneryReady = true;
+      this.cameraMode = null;
+    }
+    if (this.carIndex !== race.config.car || this.cars.length !== race.racers.length) {
+      this.disposeGroup(this.carStage);
+      this.carIndex = race.config.car;
+      this.cars = race.racers.map(racer => this.buildCar(racer, racer.id === 0 ? race.config.car : racer.id % CAR_PROFILES.length));
+    }
+    this.resetEffects();
+  }
+  resetEffects() {
+    for (const particle of this.particles) {
+      particle.life = 0;
+      particle.mesh.visible = false;
+    }
+    this.skids.count = 0;
+    this.skidCursor = 0;
+    this.skidDistance = null;
+    this.particleClock = 0;
+  }
+  private buildParticles() {
     const particleGeo = new THREE.IcosahedronGeometry(.13, 0);
     const particleMat = new THREE.MeshBasicMaterial({ color: '#55deff', transparent: true, depthWrite: false });
     this.particles = Array.from({ length: 100 }, () => {
       const mesh = new THREE.Mesh(particleGeo, particleMat.clone());
-      mesh.visible = false; this.stage.add(mesh);
+      mesh.visible = false; this.effects.add(mesh);
       return { mesh, velocity: new THREE.Vector3(), life: 0, maxLife: 1 };
     });
     particleMat.dispose();
@@ -106,7 +177,7 @@ export class RaceWorld {
     ctx.font = `900 ${height * .49}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillStyle = color; ctx.fillText(text, width / 2, height / 2);
     const texture = new THREE.CanvasTexture(canvas); texture.colorSpace = THREE.SRGBColorSpace;
-    this.textures.add(texture); return texture;
+    return texture;
   }
   private buildScenery() {
     const track = this.track, half = track.width / 2, coast = track.id === 'coast';
@@ -192,7 +263,7 @@ export class RaceWorld {
       this.box(g, [1.5, 3.4, .06], [.75, 5.3, 0], this.material(i % 2 ? '#ef92ac' : '#fff1dc'));
       this.stage.add(g);
       if (Math.abs(p.curvature) > .007) {
-        const arrow = new THREE.Mesh(new THREE.PlaneGeometry(4.5, 2.5), new THREE.MeshBasicMaterial({ map: this.texture(p.curvature > 0 ? '› › ›' : '‹ ‹ ‹', '#24404d', '#fff4ce'), side: THREE.DoubleSide }));
+        const arrow = new THREE.Mesh(new THREE.PlaneGeometry(4.5, 2.5), new THREE.MeshBasicMaterial({ map: this.texture(p.curvature > 0 ? '‹ ‹ ‹' : '› › ›', '#24404d', '#fff4ce'), side: THREE.DoubleSide }));
         const a = track.sample(d, -Math.sign(p.curvature) * (half + 2));
         arrow.position.set(a.x, 3, a.z); arrow.rotation.y = Math.atan2(a.tx, a.tz) + Math.PI; this.stage.add(arrow);
       }
@@ -448,7 +519,8 @@ export class RaceWorld {
         const p = this.track.sample(i / count * this.track.length, side * (this.track.width / 2 + 9 + (Math.sin(i * 78.23) + 1) * 5));
         return { x: p.x, z: p.z, seed: i * 13 + 7, scale: 2.2 + Math.sin(i * 32.1) * 0.45 };
       });
-      this.stage.add(buildSakuraGrove(specs));
+      this.grove = buildSakuraGrove(specs);
+      this.stage.add(this.grove.group);
       return;
     }
     const count = Math.floor(this.track.length / 13) * 2;
@@ -471,42 +543,68 @@ export class RaceWorld {
     trunks.castShadow = true; crowns.castShadow = true;
     this.stage.add(trunks, crowns, shadow);
   }
-  private buildCar(racer: Racer): CarVisual {
-    const group = new THREE.Group(), body = new THREE.Group(); group.add(body); this.stage.add(group);
-    const paint = this.material(racer.color, .32), black = this.material('#263642', .63), white = this.material('#fff7eb', .34);
+  private buildCar(racer: Racer, profileIndex: number): CarVisual {
+    const profile = CAR_PROFILES[profileIndex];
+    const group = new THREE.Group(), body = new THREE.Group();
+    group.add(body);
+    this.carStage.add(group);
+    const paint = new THREE.MeshStandardMaterial({ color: racer.color, roughness: .26, metalness: .21 });
+    const black = this.material('#1b2630', .69), trim = this.material(profile.accent, .35);
     const glass = new THREE.MeshStandardMaterial({ color: '#244e61', roughness: .18, metalness: .5 });
-    const wheels: THREE.Mesh[] = [], jets: THREE.Mesh[] = [];
+    const tailLights = new THREE.MeshBasicMaterial({ color: '#ff6780', toneMapped: false });
+    const headLights = new THREE.MeshBasicMaterial({ color: '#fff5cf', toneMapped: false });
+    const wheels: Wheel[] = [], jets: THREE.Mesh[] = [];
+    const roof = profile.roof, wing = profile.spoiler;
+    body.scale.x = profile.width;
     this.box(body, [2.05, .23, 3.95], [0, .53, 0], black);
     this.hull(body, [-1.12,.57,-1.86, 1.12,.57,-1.86, 1,.57,1.98, -1,.57,1.98], [-1.04,1.15,-1.8, 1.04,1.15,-1.8, .88,.88,1.88, -.88,.88,1.88], paint);
     const hood = this.box(body, [1.8, .1, 1.31], [0, 1.02, 1.16], paint); hood.rotation.x = .07;
     const nose = this.box(body, [2.12, .1, .3], [0, .55, 1.93], black); nose.rotation.x = .1;
-    const stripe = this.box(body, [.29, .018, 1.34], [0, 1.085, 1.16], white); stripe.rotation.x = .07;
-    this.hull(body, [-.81,1.09,-1.08, .81,1.09,-1.08, .82,1.09,.63, -.82,1.09,.63], [-.64,1.7,-.73, .64,1.7,-.73, .64,1.7,.03, -.64,1.7,.03], glass);
-    this.box(body, [1.33, .10, .79], [0, 1.73, -.34], paint);
-    this.box(body, [.25, .02, .79], [0, 1.79, -.34], white);
-    this.box(body, [2.65, .13, .65], [0, 1.56, -1.78], black);
+    const stripe = this.box(body, [profile.stripe, .018, 1.34], [0, 1.085, 1.16], trim);
+    stripe.rotation.x = .07;
+    this.hull(body, [-.81,1.09,-1.08, .81,1.09,-1.08, .82,1.09,.63, -.82,1.09,.63], [-.64,roof,-.73, .64,roof,-.73, .64,roof,.03, -.64,roof,.03], glass);
+    this.box(body, [1.33, .10, .79], [0, roof + .03, -.34], paint);
+    this.box(body, [profile.stripe, .02, .79], [0, roof + .087, -.34], trim);
+    this.box(body, [profile.wing, .13, .63], [0, wing, -1.78], black);
+    this.box(body, [profile.wing * .82, .06, .12], [0, wing + .065, -2.04], trim);
+    this.box(body, [1.74, .19, .13], [0, .73, -1.92], black);
+
+    const tireGeometry = new THREE.CylinderGeometry(.49, .49, .38, 16).rotateZ(Math.PI / 2);
+    const hubGeometry = new THREE.CylinderGeometry(.25, .25, .395, 10).rotateZ(Math.PI / 2);
     for (const side of [-1, 1]) {
-      this.box(body, [.13, .5, .18], [side * .82, 1.3, -1.73], black);
-      this.box(body, [.7, .17, .06], [side * .7, 1.02, -1.83], new THREE.MeshBasicMaterial({ color: '#ff6e64' }));
-      const light = this.box(body, [.48, .11, .08], [side * .64, .82, 1.94], new THREE.MeshBasicMaterial({ color: '#fff5c7' })); light.rotation.z = side * .16;
-      this.box(body, [.22, .15, 2.8], [side * 1.21, .56, -.1], black);
+      this.box(body, [.13, wing - 1.04, .18], [side * .82, (wing + 1.04) / 2, -1.73], black);
+      this.box(body, [.70, .12, .07], [side * .66, 1.02, -1.86], tailLights);
+      this.box(body, [.13, .13, .46], [side * profile.wing / 2, wing, -1.78], trim);
+      const light = this.box(body, [.52, .11, .08], [side * .64, .82, 1.94], headLights);
+      light.rotation.z = side * .16;
+      this.box(body, [.22, .12, 2.8], [side * 1.12, .62, -.1], trim);
+      this.box(body, [.23, .13, .22], [side * .88, 1.33, .18], paint);
       for (const z of [-1.2, 1.23]) {
-        const wheel = new THREE.Mesh(new THREE.CylinderGeometry(.49, .49, .37, 12), black);
-        wheel.rotation.z = Math.PI / 2; wheel.position.set(side * 1.12, .52, z); wheel.castShadow = true; body.add(wheel); wheels.push(wheel);
-        const hub = new THREE.Mesh(new THREE.CylinderGeometry(.26, .26, .39, 8), white); wheel.add(hub);
+        const pivot = new THREE.Group();
+        pivot.position.set(side * 1.05, .52, z);
+        body.add(pivot);
+        const tire = new THREE.Mesh(tireGeometry, black);
+        tire.castShadow = true;
+        tire.add(new THREE.Mesh(hubGeometry, trim));
+        pivot.add(tire);
+        wheels.push({ pivot, tire, front: z > 0 });
       }
       const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(.19, .19, .25, 10), black); exhaust.rotation.x = Math.PI / 2; exhaust.position.set(side * .65, .6, -2.08); body.add(exhaust);
-      const jet = new THREE.Mesh(new THREE.ConeGeometry(.26, 2.5, 8), new THREE.MeshBasicMaterial({ color: '#62e5ff', transparent: true, opacity: .9 }));
-      jet.rotation.x = -Math.PI / 2; jet.position.set(side * .65, .6, -3.25); jet.visible = false; body.add(jet); jets.push(jet);
+      const jet = new THREE.Mesh(new THREE.ConeGeometry(.24, 2.3, 8).translate(0, 1.15, 0), new THREE.MeshBasicMaterial({ color: '#62e5ff', transparent: true, opacity: .93, toneMapped: false }));
+      jet.rotation.x = -Math.PI / 2;
+      jet.position.set(side * .65, .6, -2.2);
+      jet.visible = false;
+      body.add(jet);
+      jets.push(jet);
     }
     const shadow = new THREE.Mesh(new THREE.CircleGeometry(1, 24), new THREE.MeshBasicMaterial({ color: '#172c3a', transparent: true, opacity: .14, depthWrite: false }));
     shadow.rotation.x = -Math.PI / 2; shadow.scale.set(1.5, 2.4, 1); shadow.position.y = .11; group.add(shadow);
     let label: THREE.Sprite | undefined;
     if (racer.id > 0) {
       label = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.texture(racer.name, '#243f4dcc', '#ffffff', 192, 64), depthTest: true }));
-      label.scale.set(3.5, 1.16, 1); label.position.y = 3.8; group.add(label);
+      label.scale.set(2.75, .92, 1); label.position.y = 3.05; group.add(label);
     }
-    return { group, body, wheels, jets, shadow, label };
+    return { group, body, wheels, jets, tailLights, label };
   }
   private emit(racer: Racer, boosted: boolean) {
     const p = this.track.sample(racer.distance - 2, racer.offset), particle = this.particles[this.particleCursor++ % this.particles.length];
@@ -515,38 +613,84 @@ export class RaceWorld {
     particle.velocity.set(-p.tx * 6 + p.nx * side * 2, boosted ? .5 : 2, -p.tz * 6 + p.nz * side * 2);
     particle.life = particle.maxLife = boosted ? .3 : .65;
     const mat = particle.mesh.material as THREE.MeshBasicMaterial;
-    mat.color.set(boosted ? '#6ae8ff' : racer.driftTime > 1.35 ? '#fbc869' : '#bceaf9');
+    mat.color.set(racer.boostTime > 0 ? '#6ae8ff' : boosted || racer.driftTime >= STRONG_TURBO_TIME ? '#ffc26f' : '#deeefa');
     particle.mesh.visible = true;
+  }
+  private leaveSkids(racer: Racer, point: { x: number; z: number; tx: number; tz: number }) {
+    if (!racer.drifting) {
+      this.skidDistance = null;
+      return;
+    }
+    const traveled = this.skidDistance === null ? 0 : racer.distance - this.skidDistance;
+    if (this.skidDistance !== null && traveled < 1.4) return;
+    const angle = Math.atan2(point.tx, point.tz) + racer.yaw;
+    const sin = Math.sin(angle), cos = Math.cos(angle);
+    const transform = this.skidTransform;
+    for (let i = 0; i < 2; i++) {
+      const side = i === 0 ? -.98 : .98;
+      const x = point.x - sin * 1.2 + cos * side;
+      const z = point.z - cos * 1.2 - sin * side;
+      const last = this.skidPositions[i];
+      if (traveled > 0 && traveled < 10) {
+        transform.position.set((x + last.x) / 2, .096, (z + last.z) / 2);
+        transform.rotation.y = Math.atan2(x - last.x, z - last.z);
+        transform.scale.z = Math.hypot(x - last.x, z - last.z) + .05;
+        transform.updateMatrix();
+        this.skids.setMatrixAt(this.skidCursor, transform.matrix);
+        this.skidCursor = (this.skidCursor + 1) % 128;
+        this.skids.count = Math.min(128, this.skids.count + 1);
+        this.skids.instanceMatrix.needsUpdate = true;
+      }
+      last.set(x, 0, z);
+    }
+    this.skidDistance = racer.distance;
+  }
+  private updateViewport(garage: boolean) {
+    const width = this.viewportWidth, height = this.viewportHeight;
+    const mobileGarage = garage && width <= 760 && height > 560;
+    const viewHeight = mobileGarage ? 320 : height;
+    if (viewHeight === this.viewOffsetHeight) return;
+    this.viewOffsetHeight = viewHeight;
+    this.renderer.setViewport(0, height - viewHeight, width, viewHeight);
+    this.camera.aspect = width / viewHeight;
+    if (mobileGarage) this.camera.setViewOffset(width, viewHeight, -width * .16, -viewHeight * .08, width, viewHeight);
+    else this.camera.clearViewOffset();
   }
   render(race: Race, dt: number, lookBack = false) {
     this.elapsed += dt;
     const driving = race.phase === 'racing' || race.phase === 'countdown';
     const garage = race.phase === 'garage';
-    const width = this.host.clientWidth, height = this.host.clientHeight;
-    const mobileGarage = garage && width <= 760 && height > 560;
-    const viewHeight = mobileGarage ? Math.min(height, 320) : height;
-    this.renderer.setViewport(0, height - viewHeight, width, viewHeight);
-    this.camera.aspect = width / viewHeight;
-    if (mobileGarage) this.camera.setViewOffset(width, viewHeight, -width * .16, -viewHeight * .08, width, viewHeight);
-    else this.camera.clearViewOffset();
+    this.updateViewport(garage);
     const p = race.player;
     this.particleClock += driving ? dt : 0;
+    const emitParticles = !this.reducedMotion && this.particleClock >= (this.lowQuality ? .06 : .025);
+    const player = this.track.sample(p.distance, p.offset);
     for (let i = 0; i < this.cars.length; i++) {
       const racer = race.racers[i], visual = this.cars[i];
-      const sample = this.track.sample(racer.distance, racer.offset);
+      const sample = i === 0 ? player : this.track.sample(racer.distance, racer.offset);
       visual.group.position.set(sample.x, .10, sample.z);
       visual.group.rotation.y = Math.atan2(sample.tx, sample.tz);
       visual.body.rotation.y = racer.yaw;
       visual.body.rotation.z = -racer.lateral * .004;
-      if (driving) for (const wheel of visual.wheels) wheel.rotation.x += racer.speed * dt * 1.8;
-      const boosted = racer.boostTime > 0 || racer.miniTime > 0;
-      for (const jet of visual.jets) {
-        jet.visible = boosted; jet.scale.y = (racer.boostTime > 0 ? 1.2 : .65) * (1 + Math.sin(this.elapsed * 40) * .14);
+      if (driving) for (const wheel of visual.wheels) {
+        wheel.tire.rotation.x = (wheel.tire.rotation.x + racer.speed * dt / .49) % (2 * Math.PI);
+        if (wheel.front) wheel.pivot.rotation.y = racer.steering * .24;
       }
-      if (visual.label) visual.label.visible = !garage && i !== 0;
-      if (driving && !this.reducedMotion && this.particleClock > .025 && (racer.drifting || boosted)) this.emit(racer, boosted);
+      const boosted = racer.boostTime > 0 || racer.miniTime > 0;
+      visual.tailLights.color.setHex(racer.braking ? 0xffc2ac : 0xf65270);
+      for (const jet of visual.jets) {
+        jet.visible = boosted;
+        if (boosted) {
+          (jet.material as THREE.MeshBasicMaterial).color.setHex(racer.boostTime > 0 ? 0x62e5ff : 0xffc071);
+          jet.scale.y = (racer.boostTime > 0 ? 1.18 : .58) * (this.reducedMotion ? 1 : 1 + Math.sin(this.elapsed * 36) * .12);
+        }
+      }
+      const nearby = Math.hypot(sample.x - player.x, sample.z - player.z) < 115;
+      if (visual.label) visual.label.visible = !garage && nearby;
+      if (driving && emitParticles && nearby && (!this.lowQuality || i === 0) && (racer.drifting || boosted)) this.emit(racer, boosted);
     }
-    if (this.particleClock > .025) this.particleClock = 0;
+    if (emitParticles) this.particleClock = 0;
+    if (driving) this.leaveSkids(p, player);
     for (const particle of this.particles) {
       if (particle.life <= 0) continue;
       if (driving) { particle.life -= dt; particle.mesh.position.addScaledVector(particle.velocity, dt); }
@@ -554,8 +698,8 @@ export class RaceWorld {
       (particle.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, particle.life / particle.maxLife);
       particle.mesh.scale.setScalar(1 + (1 - particle.life / particle.maxLife) * 2);
     }
-    const player = this.track.sample(p.distance, p.offset);
-    const target = new THREE.Vector3(), lookAt = new THREE.Vector3();
+    const mode = garage ? 'garage' : lookBack ? 'rear' : 'chase';
+    const target = this.cameraTarget, lookAt = this.lookTarget;
     if (garage) {
       // Front three-quarter showroom view, with the grid and start gate in the same world.
       const angle = this.reducedMotion ? .65 : .65 + Math.sin(this.elapsed * .17) * .10;
@@ -563,51 +707,109 @@ export class RaceWorld {
       lookAt.set(player.x, 1, player.z);
     } else {
       const direction = lookBack ? 1 : -1;
-      const extra = !this.reducedMotion && p.boostTime > 0 ? 1.8 : 0;
-      target.set(player.x + player.tx * direction * (10.5 + extra), 5.7, player.z + player.tz * direction * (10.5 + extra));
-      const ahead = this.track.sample(p.distance + (lookBack ? -12 : 17), p.offset * .75);
-      lookAt.set(ahead.x, 1.4, ahead.z);
+      const back = 9.4 + (p.boostTime > 0 && !this.reducedMotion ? .9 : 0);
+      target.set(player.x + player.tx * direction * back, 4.6, player.z + player.tz * direction * back);
+      const ahead = this.track.sample(p.distance + (lookBack ? -14 : 16 + p.speed * .08), p.offset * .83);
+      const lead = this.reducedMotion ? 0 : clamp(p.lateral * .048, -.65, .65);
+      lookAt.set(ahead.x + player.nx * lead, 1.45, ahead.z + player.nz * lead);
     }
-    if (!this.cameraReady || lookBack) { this.follow.copy(target); this.look.copy(lookAt); this.cameraReady = true; }
-    else { this.follow.lerp(target, 1 - Math.exp(-dt * 10)); this.look.lerp(lookAt, 1 - Math.exp(-dt * 9)); }
+    this.playerPosition.set(player.x, 0, player.z);
+    const targetFov = garage ? 47 : (this.camera.aspect < 1 ? 71 : 58)
+      + (this.reducedMotion ? 0 : p.speed / 62 * 4 + (p.boostTime > 0 ? 4 : 0));
+    if (mode !== this.cameraMode) {
+      this.follow.copy(target);
+      this.look.copy(lookAt);
+      this.camera.fov = targetFov;
+      this.cameraMode = mode;
+    } else {
+      // Follow the car's translation directly. Ease the angle, so fast cars stay in frame.
+      const travel = this.playerTravel.subVectors(this.playerPosition, this.lastPlayer);
+      this.follow.add(travel).lerp(target, 1 - Math.exp(-dt * 10));
+      this.look.add(travel).lerp(lookAt, 1 - Math.exp(-dt * 9));
+      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 5);
+    }
+    this.lastPlayer.copy(this.playerPosition);
     this.camera.position.copy(this.follow); this.camera.lookAt(this.look);
-    const targetFov = garage ? 47 : (this.camera.aspect < 1 ? 76 : 62) + (this.reducedMotion ? 0 : p.speed / 62 * 6 + (p.boostTime > 0 ? 5 : 0));
-    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 5); this.camera.updateProjectionMatrix();
+    this.camera.updateProjectionMatrix();
     this.sun.position.set(player.x - 70, 110, player.z + 45); this.sun.target.position.set(player.x, 0, player.z);
+    this.grove?.updateDetail(this.camera.position, this.lowQuality);
     this.renderer.render(this.scene, this.camera);
   }
+
+  private mapLayout(width: number, height: number) {
+    if (this.map?.width === width && this.map.height === height) return this.map;
+    const bounds = new THREE.Box3();
+    const point = new THREE.Vector3();
+    for (const p of this.track.points) bounds.expandByPoint(point.set(p.x, 0, p.z));
+    const scale = Math.min((width - 36) / (bounds.max.x - bounds.min.x), (height - 36) / (bounds.max.z - bounds.min.z));
+    const left = width / 2 - (bounds.min.x + bounds.max.x) / 2 * scale;
+    const top = height / 2 + (bounds.min.z + bounds.max.z) / 2 * scale;
+    const path = new Path2D();
+    this.track.points.forEach((p, i) => {
+      if (i === 0) path.moveTo(left + p.x * scale, top - p.z * scale);
+      else path.lineTo(left + p.x * scale, top - p.z * scale);
+    });
+    path.closePath();
+    return this.map = { width, height, path, scale, left, top };
+  }
+
   drawMap(canvas: HTMLCanvasElement, race: Race) {
     const ctx = canvas.getContext('2d'); if (!ctx) return;
-    const w = canvas.width, h = canvas.height, points = this.track.points;
-    ctx.clearRect(0, 0, w, h);
-    const minX = Math.min(...points.map(p => p.x)), maxX = Math.max(...points.map(p => p.x));
-    const minZ = Math.min(...points.map(p => p.z)), maxZ = Math.max(...points.map(p => p.z));
-    const scale = Math.min((w - 36) / (maxX - minX), (h - 36) / (maxZ - minZ));
-    const px = (x: number) => (x - (minX + maxX) / 2) * scale + w / 2;
-    const py = (z: number) => h / 2 - (z - (minZ + maxZ) / 2) * scale;
-    ctx.beginPath(); points.forEach((p, i) => i ? ctx.lineTo(px(p.x), py(p.z)) : ctx.moveTo(px(p.x), py(p.z))); ctx.closePath();
-    ctx.lineJoin = 'round'; ctx.strokeStyle = '#28475755'; ctx.lineWidth = 11; ctx.stroke();
-    ctx.strokeStyle = '#ffffffd9'; ctx.lineWidth = 5; ctx.stroke();
-    const start = this.track.sample(0); ctx.fillStyle = '#284757'; ctx.fillRect(px(start.x) - 4, py(start.z) - 4, 8, 8);
-    for (const r of [...race.racers].reverse()) {
-      const p = this.track.sample(wrap(r.distance, this.track.length));
-      ctx.beginPath(); ctx.arc(px(p.x), py(p.z), r.id === 0 ? 6 : 4, 0, Math.PI * 2);
-      ctx.fillStyle = r.color; ctx.fill(); ctx.lineWidth = r.id === 0 ? 2.5 : 1.2; ctx.strokeStyle = '#fff'; ctx.stroke();
+    const { width, height, path, scale, left, top } = this.mapLayout(canvas.width, canvas.height);
+    ctx.clearRect(0, 0, width, height);
+    ctx.lineJoin = 'round'; ctx.strokeStyle = '#667f86'; ctx.lineWidth = 10; ctx.stroke(path);
+    ctx.strokeStyle = '#dfedeb'; ctx.lineWidth = 4; ctx.stroke(path);
+    const start = this.track.sample(0);
+    ctx.fillStyle = '#193743';
+    ctx.fillRect(left + start.x * scale - 4.5, top - start.z * scale - 4.5, 9, 9);
+    for (const pad of this.track.pads) {
+      const p = this.track.sample(pad);
+      ctx.fillStyle = '#1eaca8';
+      ctx.beginPath();
+      ctx.arc(left + p.x * scale, top - p.z * scale, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let i = race.racers.length - 1; i >= 0; i--) {
+      const r = race.racers[i];
+      const p = this.track.sample(r.distance);
+      ctx.save();
+      ctx.translate(left + p.x * scale, top - p.z * scale);
+      ctx.beginPath();
+      if (r.id === 0) {
+        ctx.rotate(Math.atan2(p.tx, p.tz));
+        ctx.moveTo(0, -11); ctx.lineTo(6.5, 6); ctx.lineTo(0, 3.5); ctx.lineTo(-6.5, 6);
+        ctx.closePath();
+      } else ctx.arc(0, 0, 4, 0, Math.PI * 2);
+      ctx.fillStyle = r.color; ctx.fill(); ctx.lineWidth = r.id === 0 ? 2 : 1.25;
+      ctx.strokeStyle = '#fff'; ctx.stroke(); ctx.restore();
     }
   }
-  private disposeStage() {
+  private disposeGroup(group: THREE.Group) {
     const geometries = new Set<THREE.BufferGeometry>(), materials = new Set<THREE.Material>();
-    this.stage.traverse(object => {
+    const textures = new Set<THREE.Texture>();
+    group.traverse(object => {
       if (object instanceof THREE.Mesh || object instanceof THREE.Sprite) {
         if (object instanceof THREE.Mesh) geometries.add(object.geometry);
         for (const mat of Array.isArray(object.material) ? object.material : [object.material]) materials.add(mat);
       }
       if (object instanceof THREE.InstancedMesh) object.dispose();
     });
-    geometries.forEach(g => g.dispose()); materials.forEach(m => m.dispose()); this.textures.forEach(t => t.dispose()); this.textures.clear();
-    this.scene.remove(this.stage);
+    geometries.forEach(geometry => geometry.dispose());
+    materials.forEach(material => {
+      if ('map' in material && material.map instanceof THREE.Texture) textures.add(material.map);
+      material.dispose();
+    });
+    textures.forEach(texture => texture.dispose());
+    group.clear();
   }
-  dispose() { this.observer.disconnect(); this.disposeStage(); this.sun.shadow.dispose(); this.renderer.dispose(); }
+  dispose() {
+    this.observer.disconnect();
+    this.disposeGroup(this.stage);
+    this.disposeGroup(this.carStage);
+    this.disposeGroup(this.effects);
+    this.sun.shadow.dispose();
+    this.renderer.dispose();
+  }
 }
 
 // Audio is synthesized locally and is only unlocked by a user gesture.
